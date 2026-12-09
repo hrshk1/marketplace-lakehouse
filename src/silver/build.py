@@ -101,29 +101,43 @@ def _merge_accepted(spark: SparkSession, spec: SilverTable, accepted: DataFrame)
     )
 
 
+#we are recieving an active spark session and one table name and its batch from the pipeline.py 
 def build_silver_table(spark: SparkSession, spec: SilverTable, batch: Batch) -> SilverResult:
     """Clean this batch's rows, quarantine rule breakers and merge the rest into Silver."""
-    register_reference_views(spark)
-    latest = _latest_versions(spark, spec, batch)
+    register_reference_views(spark) #register_reference_views(spark): Loads the city aliases (ref_city_alias) and state codes (ref_state_code) from reference.py so the SQL queries can join to them.
+    latest = _latest_versions(spark, spec, batch) #Filters the Bronze table to just batch.batch_id, deduplicates multiple updates to the same record (keeping the newest updated_at, then _ingested_at), and attaches _record_key and a JSON snapshot _payload of the raw row.
     latest.createOrReplaceTempView(LATEST_VIEW)
 
+#spec.rules are rules taken from specs.py and then first matching rule forms the sql but in string form. expr parses the sql text into column object and then with column uses the rule sql 
     staged = spark.sql(spec.staging_sql).withColumn(
         _RULE_ID, F.expr(_first_matching_rule(spec.rules))
     )
+    
+#     F.expr(...)
+# F is pyspark.sql.functions, imported at the top.
+# F.expr("some SQL text") parses SQL text into a Column object.
+# Why needed: withColumn wants a Column, not a string. The rules are stored as SQL text in specs.py, so expr converts them.
+
+
+# we cache the staged satafram and use finally to free the memory
     staged.cache()
+
     try:
+        #mark the rows as internal, like -chk-, record_key and rule_id 
         internal = [
             column
             for column in staged.columns
             if column.startswith(_HELPER_PREFIX) or column in (*_LINEAGE_COLUMNS, _RULE_ID)
         ]
+        # keeps all the rows where no rule is broken and rule_id is null and drop the internal columns for them
         accepted = staged.where(F.col(_RULE_ID).isNull()).drop(*internal)
+        # keeps the internal columns for the quarantined rows
         rejected = staged.where(F.col(_RULE_ID).isNotNull())
 
-        rows_in = staged.count()
-        rows_quarantined = rejected.count()
-        _write_quarantine(spark, spec, rejected, batch)
-        _merge_accepted(spark, spec, accepted)
+        rows_in = staged.count() #count total incoming rows
+        rows_quarantined = rejected.count() # count total quarantined rows
+        _write_quarantine(spark, spec, rejected, batch) # save the quarantined rows
+        _merge_accepted(spark, spec, accepted) # save the merged rows
     finally:
         staged.unpersist()
 

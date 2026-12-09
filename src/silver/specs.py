@@ -38,9 +38,9 @@ class SilverTable:
     """How one Bronze table becomes a Silver table."""
 
     name: str
-    key: str
-    source_key: str
-    staging_sql: str
+    key: str #key is the unique column in silver used for merge
+    source_key: str #unique column in bronze used for dedup. They key and source key only differ for Mongodb, reviews are doc_id in Bronze and review_id in Silver.
+    staging_sql: str #they do the cleaning
     rules: tuple[Rule, ...]
 
     @property
